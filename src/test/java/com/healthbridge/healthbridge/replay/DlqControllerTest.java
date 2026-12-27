@@ -27,6 +27,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 
 @SpringBootTest(properties = {
     "healthbridge.security.operator-password=test-operator-password",
+    "healthbridge.security.ingestion-api-key=test-api-key",
     "spring.kafka.listener.auto-startup=false"
 })
 @AutoConfigureMockMvc
@@ -63,13 +64,41 @@ class bDlqControllerTest {
         mockMvc.perform(post("/api/v1/dlq/AUTH-CHECK/replay")
                         .with(user("viewer").roles("USER")))
                 .andExpect(status().isForbidden());
+
+        mockMvc.perform(get("/api/v1/messages/AUTH-CHECK"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/messages/AUTH-CHECK")
+                        .with(user("viewer").roles("USER")))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void operatorCanQueryMessageLineageWithoutRawPayload() throws Exception {
+        dlqService.quarantine("LINEAGE-CHECK", "SENSITIVE-RAW-SEGMENTS", "corr-lineage", "BAD", "Unmappable");
+
+        String body = mockMvc.perform(get("/api/v1/messages/LINEAGE-CHECK")
+                        .with(httpBasic("operator", "test-operator-password")))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+
+        assertTrue(body.contains("\"messageControlId\":\"LINEAGE-CHECK\""));
+        assertTrue(body.contains("\"ledgerStatus\":\"NOT_FOUND\""));
+        assertTrue(body.contains("\"status\":\"QUARANTINED\""));
+        assertTrue(!body.contains("SENSITIVE-RAW-SEGMENTS"));
     }
 
     @Test
     void operatorCanListReplayAndSeeConflictWhenReplayingAgain() throws Exception {
         dlqService.quarantine("REPLAY-ONCE", "malformed payload", "corr-replay", "BAD", "Unmappable");
 
-        mockMvc.perform(get("/api/v1/dlq").with(httpBasic("operator", "test-operator-password")))
+        mockMvc.perform(get("/api/v1/dlq")
+                        .param("status", "QUARANTINED")
+                        .param("page", "0")
+                        .param("size", "20")
+                        .with(httpBasic("operator", "test-operator-password")))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(content().string(org.hamcrest.Matchers.containsString("\"messageControlId\":\"REPLAY-ONCE\"")))
@@ -78,7 +107,9 @@ class bDlqControllerTest {
         mockMvc.perform(post("/api/v1/dlq/REPLAY-ONCE/replay")
                         .with(httpBasic("operator", "test-operator-password")))
                 .andExpect(status().isAccepted());
-        mockMvc.perform(get("/api/v1/dlq").with(httpBasic("operator", "test-operator-password")))
+        mockMvc.perform(get("/api/v1/dlq")
+                        .param("status", "REPLAYED")
+                        .with(httpBasic("operator", "test-operator-password")))
                 .andExpect(status().isOk())
                 .andExpect(content().string(org.hamcrest.Matchers.containsString("\"replayed\":true")));
 
@@ -98,6 +129,7 @@ class bDlqControllerTest {
         String validHl7 = readFixture("adt_a01_valid.hl7");
         mockMvc.perform(post("/api/v1/hl7")
                         .contentType("text/plain")
+                        .header("X-API-Key", "test-api-key")
                         .content(validHl7))
                 .andExpect(status().isAccepted());
 

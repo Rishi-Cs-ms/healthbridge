@@ -4,6 +4,9 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import com.healthbridge.healthbridge.shared.HealthBridgeMetrics;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -12,10 +15,15 @@ public class DlqService {
     private final DlqRepository dlqRepository;
     private final DlqPublisher dlqPublisher;
     private final Set<String> replayedMessageControlIds = ConcurrentHashMap.newKeySet();
+    private final HealthBridgeMetrics metrics;
 
-    public DlqService(DlqRepository dlqRepository, DlqPublisher dlqPublisher) {
+    public DlqService(
+            DlqRepository dlqRepository,
+            DlqPublisher dlqPublisher,
+            HealthBridgeMetrics metrics) {
         this.dlqRepository = dlqRepository;
         this.dlqPublisher = dlqPublisher;
+        this.metrics = metrics;
     }
 
     public DlqEvent quarantine(
@@ -33,6 +41,7 @@ public class DlqService {
                 rawPayload);
         dlqRepository.save(event);
         dlqPublisher.publish(event);
+        metrics.recordDlq(errorCode);
         return event;
     }
 
@@ -45,6 +54,10 @@ public class DlqService {
                 .toList();
     }
 
+    public Page<DlqEntry> list(DlqStatus status, Pageable pageable) {
+        return dlqRepository.findPage(status, pageable);
+    }
+
     public synchronized void replay(String id) {
         DlqEvent event = dlqRepository.findAll().stream()
                 .filter(candidate -> candidate.messageControlId().equals(id))
@@ -55,6 +68,7 @@ public class DlqService {
         }
 
         dlqPublisher.publishForReplay(event);
+        dlqRepository.markReplayed(id, Instant.now());
         replayedMessageControlIds.add(id);
     }
 }

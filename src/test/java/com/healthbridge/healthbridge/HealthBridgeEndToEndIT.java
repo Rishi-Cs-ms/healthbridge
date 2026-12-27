@@ -45,6 +45,7 @@ import org.testcontainers.utility.DockerImageName;
         properties = {
                 "spring.jpa.hibernate.ddl-auto=validate",
                 "healthbridge.security.operator-password=test-operator-password",
+                "healthbridge.security.ingestion-api-key=test-api-key",
                 "spring.kafka.consumer.auto-offset-reset=earliest"
         })
 @Testcontainers
@@ -138,6 +139,7 @@ class HealthBridgeEndToEndIT {
                 .uri(URI.create("http://localhost:" + port + "/api/v1/hl7"))
                 .header("Content-Type", "text/plain")
                 .header("X-Correlation-Id", correlationId)
+                .header("X-API-Key", "test-api-key")
                 .POST(HttpRequest.BodyPublishers.ofString(rawHl7))
                 .timeout(Duration.ofSeconds(10))
                 .build();

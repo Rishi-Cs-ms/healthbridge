@@ -27,7 +27,15 @@ public class SecurityConfig {
                 .csrf(csrf -> csrf.disable())
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers("/api/v1/dlq", "/api/v1/dlq/**").hasRole("OPERATOR")
-                        .requestMatchers("/api/v1/hl7", "/actuator/health", "/actuator/health/**")
+                        .requestMatchers("/api/v1/messages", "/api/v1/messages/**").hasRole("OPERATOR")
+                        .requestMatchers("/actuator/metrics", "/actuator/metrics/**",
+                                "/actuator/prometheus").hasRole("OPERATOR")
+                        .requestMatchers(
+                                "/api/v1/hl7",
+                                "/actuator/health",
+                                "/actuator/health/**",
+                                "/swagger-ui/**",
+                                "/v3/api-docs/**")
                         .permitAll()
                         .anyRequest().permitAll())
                 .httpBasic(Customizer.withDefaults())

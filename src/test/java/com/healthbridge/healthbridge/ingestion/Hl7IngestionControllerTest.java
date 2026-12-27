@@ -17,6 +17,9 @@ import com.healthbridge.healthbridge.ledger.MessageLedgerResult;
 import com.healthbridge.healthbridge.ledger.MessageLedgerService;
 import com.healthbridge.healthbridge.shared.CorrelationIdFilter;
 import com.healthbridge.healthbridge.shared.GlobalExceptionHandler;
+import com.healthbridge.healthbridge.shared.IngestionApiKeyFilter;
+import com.healthbridge.healthbridge.shared.HealthBridgeMetrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,9 +41,15 @@ class Hl7IngestionControllerTest {
                 new Hl7AcknowledgementBuilder(messageParser);
         Hl7KafkaProducer kafkaProducer = new Hl7KafkaProducer(kafkaTemplate);
         Hl7IngestionController controller =
-                new Hl7IngestionController(messageParser, acknowledgementBuilder, ledgerService, kafkaProducer);
+                new Hl7IngestionController(
+                        messageParser,
+                        acknowledgementBuilder,
+                        ledgerService,
+                        kafkaProducer,
+                        new HealthBridgeMetrics(new SimpleMeterRegistry()));
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .addFilters(new CorrelationIdFilter())
+                .addFilters(new IngestionApiKeyFilter("test-api-key"))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
     }
@@ -52,6 +61,7 @@ class Hl7IngestionControllerTest {
 
         String acknowledgement = mockMvc.perform(post("/api/v1/hl7")
                         .contentType("text/plain")
+                        .header("X-API-Key", "test-api-key")
                         .content(rawHl7))
                 .andExpect(status().isAccepted())
                 .andExpect(content().contentTypeCompatibleWith("application/hl7-v2"))
@@ -70,6 +80,7 @@ class Hl7IngestionControllerTest {
 
         mockMvc.perform(post("/api/v1/hl7")
                         .contentType("text/plain")
+                        .header("X-API-Key", "test-api-key")
                         .content(readFixture("adt_a01_valid.hl7")))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith("application/hl7-v2"));
@@ -82,6 +93,7 @@ class Hl7IngestionControllerTest {
     void malformedMessageReturnsProblemDetailAndErrorAckWithoutRecordingOrPublishing() throws Exception {
         String response = mockMvc.perform(post("/api/v1/hl7")
                         .contentType("text/plain")
+                        .header("X-API-Key", "test-api-key")
                         .content(readFixture("malformed_missing_msh.hl7")))
                 .andExpect(status().isBadRequest())
                 .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
@@ -92,6 +104,22 @@ class Hl7IngestionControllerTest {
         assertTrue(response.contains("\"acknowledgement\""));
         assertTrue(response.contains("MSA|AE"));
         verifyNoInteractions(ledgerService, kafkaTemplate);
+    }
+
+    @Test
+    void missingOrInvalidApiKeyReturnsUnauthorizedProblemDetail() throws Exception {
+        mockMvc.perform(post("/api/v1/hl7")
+                        .contentType("text/plain")
+                        .content(readFixture("adt_a01_valid.hl7")))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"));
+
+        mockMvc.perform(post("/api/v1/hl7")
+                        .header("X-API-Key", "wrong-key")
+                        .contentType("text/plain")
+                        .content(readFixture("adt_a01_valid.hl7")))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"));
     }
 
     private static String readFixture(String name) throws Exception {

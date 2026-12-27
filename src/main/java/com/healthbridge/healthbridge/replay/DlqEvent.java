@@ -1,6 +1,7 @@
 package com.healthbridge.healthbridge.replay;
 
 import java.time.Instant;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 
 public record DlqEvent(
         String messageControlId,
@@ -8,7 +9,7 @@ public record DlqEvent(
         String reason,
         String correlationId,
         Instant failedAt,
-        String rawPayload) {
+        @JsonIgnore String rawPayload) {
 
     public String toJson() {
         return "{\"messageControlId\":" + json(messageControlId)

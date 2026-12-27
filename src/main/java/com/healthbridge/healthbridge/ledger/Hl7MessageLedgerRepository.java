@@ -11,4 +11,6 @@ public interface Hl7MessageLedgerRepository extends JpaRepository<Hl7MessageLedg
             String sendingFacility, String messageControlId);
 
     long countBySendingFacilityAndMessageControlId(String sendingFacility, String messageControlId);
+
+    Optional<Hl7MessageLedgerEntry> findByMessageControlId(String messageControlId);
 }

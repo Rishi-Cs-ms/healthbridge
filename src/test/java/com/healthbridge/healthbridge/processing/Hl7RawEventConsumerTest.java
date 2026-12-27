@@ -16,6 +16,8 @@ import com.healthbridge.healthbridge.replay.DlqPublisher;
 import com.healthbridge.healthbridge.replay.DlqRepository;
 import com.healthbridge.healthbridge.replay.DlqService;
 import com.healthbridge.healthbridge.replay.InMemoryDlqRepository;
+import com.healthbridge.healthbridge.shared.HealthBridgeMetrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -33,7 +35,9 @@ class Hl7RawEventConsumerTest {
         DlqService dlqService = mock(DlqService.class);
         Hl7ToFhirMapper mapper = new Hl7ToFhirMapper(
                 new Hl7MessageParser(new ca.uhn.hl7v2.parser.PipeParser()));
-        Hl7RawEventConsumer consumer = new Hl7RawEventConsumer(mapper, normalizedKafka, dlqService);
+        Hl7RawEventConsumer consumer = new Hl7RawEventConsumer(
+                mapper, normalizedKafka, dlqService,
+                new HealthBridgeMetrics(new SimpleMeterRegistry()));
         String rawHl7 = readFixture("adt_a01_valid.hl7");
         ConsumerRecord<String, String> record =
                 rawRecord("MSG000001", rawHl7, "corr-consumer");
@@ -55,10 +59,14 @@ class Hl7RawEventConsumerTest {
         KafkaTemplate<String, String> dlqKafka = mock(KafkaTemplate.class);
         DlqRepository dlqRepository = new InMemoryDlqRepository();
         DlqService dlqService = new DlqService(
-                dlqRepository, new DlqPublisher(dlqKafka));
+                dlqRepository,
+                new DlqPublisher(dlqKafka),
+                new HealthBridgeMetrics(new SimpleMeterRegistry()));
         Hl7ToFhirMapper mapper = new Hl7ToFhirMapper(
                 new Hl7MessageParser(new ca.uhn.hl7v2.parser.PipeParser()));
-        Hl7RawEventConsumer consumer = new Hl7RawEventConsumer(mapper, normalizedKafka, dlqService);
+        Hl7RawEventConsumer consumer = new Hl7RawEventConsumer(
+                mapper, normalizedKafka, dlqService,
+                new HealthBridgeMetrics(new SimpleMeterRegistry()));
         String rawHl7 = readFixture("malformed_missing_msh.hl7");
         Instant before = Instant.now();
 
