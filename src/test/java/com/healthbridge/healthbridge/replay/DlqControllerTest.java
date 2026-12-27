@@ -30,7 +30,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
     "spring.kafka.listener.auto-startup=false"
 })
 @AutoConfigureMockMvc
-class DlqControllerTest {
+class bDlqControllerTest {
 
     @Autowired
     private MockMvc mockMvc;
