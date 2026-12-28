@@ -5,6 +5,10 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 5.0"
     }
+    archive = {
+      source  = "hashicorp/archive"
+      version = "~> 2.7"
+    }
   }
 }
 
@@ -21,8 +25,12 @@ data "aws_caller_identity" "current" {}
 data "aws_partition" "current" {}
 
 locals {
-  name = var.project_name
-  azs  = slice(data.aws_availability_zones.available.names, 0, 2)
+  name                = var.project_name
+  azs                 = slice(data.aws_availability_zones.available.names, 0, 2)
+  eks_cluster_name    = var.eks_cluster_name != "" ? var.eks_cluster_name : var.project_name
+  ecr_repository_name = var.ecr_repository_name != "" ? var.ecr_repository_name : var.project_name
+  audit_archiver_name = var.audit_archiver_function_name != "" ? var.audit_archiver_function_name : "${var.project_name}-audit-archiver"
+  dlq_alerter_name    = var.dlq_alerter_function_name != "" ? var.dlq_alerter_function_name : "${var.project_name}-dlq-alerter"
 }
 
 # Isolated application network. Add reviewed routing/NAT separately if required.
@@ -40,7 +48,11 @@ resource "aws_subnet" "private" {
   cidr_block        = cidrsubnet(var.vpc_cidr, 8, count.index)
   availability_zone = local.azs[count.index]
 
-  tags = { Name = "${local.name}-private-${count.index + 1}" }
+  tags = {
+    Name                                              = "${local.name}-private-${count.index + 1}"
+    "kubernetes.io/cluster/${local.eks_cluster_name}" = "shared"
+    "kubernetes.io/role/internal-elb"                 = "1"
+  }
 }
 
 # Restrict service ports to this VPC; apply tighter workload security groups in deployment.
@@ -73,6 +85,21 @@ resource "aws_security_group" "data_services" {
   }
 
   tags = { Name = "${local.name}-data-services" }
+}
+
+resource "aws_security_group" "eks_control_plane" {
+  name        = "${local.name}-eks-control-plane"
+  description = "EKS control-plane network access"
+  vpc_id      = aws_vpc.healthbridge.id
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = { Name = "${local.name}-eks-control-plane" }
 }
 
 # Encryption key shared by the managed data resources.
@@ -234,4 +261,213 @@ resource "aws_iam_role_policy" "application" {
       }
     ]
   })
+}
+
+# Immutable, scanned application image repository.
+resource "aws_ecr_repository" "application" {
+  name                 = local.ecr_repository_name
+  image_tag_mutability = "IMMUTABLE"
+  force_delete         = false
+
+  image_scanning_configuration {
+    scan_on_push = true
+  }
+
+  encryption_configuration {
+    encryption_type = "KMS"
+    kms_key         = aws_kms_key.healthbridge.arn
+  }
+
+  tags = { Name = "${local.name}-ecr" }
+}
+
+resource "aws_ecr_lifecycle_policy" "application" {
+  repository = aws_ecr_repository.application.name
+  policy = jsonencode({
+    rules = [{
+      rulePriority = 1
+      description  = "Retain recent tagged deployment images"
+      selection = {
+        tagStatus   = "any"
+        countType   = "imageCountMoreThan"
+        countNumber = 30
+      }
+      action = { type = "expire" }
+    }]
+  })
+}
+
+# EKS control-plane stub. Worker capacity and add-ons are deployment choices.
+resource "aws_iam_role" "eks_cluster" {
+  name = "${local.name}-eks-cluster"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { Service = "eks.amazonaws.com" }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "eks_cluster" {
+  role       = aws_iam_role.eks_cluster.name
+  policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/AmazonEKSClusterPolicy"
+}
+
+resource "aws_eks_cluster" "healthbridge" {
+  name     = local.eks_cluster_name
+  role_arn = aws_iam_role.eks_cluster.arn
+  version  = var.eks_kubernetes_version
+
+  vpc_config {
+    subnet_ids              = aws_subnet.private[*].id
+    security_group_ids      = [aws_security_group.eks_control_plane.id]
+    endpoint_private_access = true
+    endpoint_public_access  = true
+    public_access_cidrs     = var.eks_public_access_cidrs
+  }
+
+  encryption_config {
+    provider {
+      key_arn = aws_kms_key.healthbridge.arn
+    }
+    resources = ["secrets"]
+  }
+
+  depends_on = [aws_iam_role_policy_attachment.eks_cluster]
+  tags       = { Name = "${local.name}-eks" }
+}
+
+# Lambda deployment packages contain only the PHI-aware handler source.
+data "archive_file" "audit_archiver" {
+  type        = "zip"
+  source_file = "${path.module}/../../lambdas/audit-archiver/handler.py"
+  output_path = "${path.module}/.terraform/audit-archiver.zip"
+}
+
+data "archive_file" "dlq_alerter" {
+  type        = "zip"
+  source_file = "${path.module}/../../lambdas/dlq-alerter/handler.py"
+  output_path = "${path.module}/.terraform/dlq-alerter.zip"
+}
+
+resource "aws_sns_topic" "dlq_alerts" {
+  name = "${local.name}-dlq-alerts"
+  tags = { Name = "${local.name}-dlq-alerts" }
+}
+
+resource "aws_iam_role" "audit_archiver" {
+  name = local.audit_archiver_name
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { Service = "lambda.amazonaws.com" }
+    }]
+  })
+}
+
+resource "aws_cloudwatch_log_group" "audit_archiver" {
+  name              = "/aws/lambda/${local.audit_archiver_name}"
+  retention_in_days = 30
+}
+
+resource "aws_iam_role_policy" "audit_archiver" {
+  name = "${local.audit_archiver_name}-s3-write"
+  role = aws_iam_role.audit_archiver.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["s3:PutObject"]
+        Resource = ["${aws_s3_bucket.audit.arn}/*"]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["kms:Encrypt", "kms:GenerateDataKey"]
+        Resource = [aws_kms_key.healthbridge.arn]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = ["${aws_cloudwatch_log_group.audit_archiver.arn}:*"]
+      }
+    ]
+  })
+}
+
+resource "aws_lambda_function" "audit_archiver" {
+  function_name    = local.audit_archiver_name
+  role             = aws_iam_role.audit_archiver.arn
+  runtime          = "python3.12"
+  handler          = "handler.handler"
+  filename         = data.archive_file.audit_archiver.output_path
+  source_code_hash = data.archive_file.audit_archiver.output_base64sha256
+  timeout          = 30
+  memory_size      = 256
+
+  environment {
+    variables = { AUDIT_BUCKET = aws_s3_bucket.audit.bucket }
+  }
+
+  depends_on = [aws_iam_role_policy.audit_archiver]
+  tags       = { Name = local.audit_archiver_name }
+}
+
+resource "aws_iam_role" "dlq_alerter" {
+  name = local.dlq_alerter_name
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { Service = "lambda.amazonaws.com" }
+    }]
+  })
+}
+
+resource "aws_cloudwatch_log_group" "dlq_alerter" {
+  name              = "/aws/lambda/${local.dlq_alerter_name}"
+  retention_in_days = 30
+}
+
+resource "aws_iam_role_policy" "dlq_alerter" {
+  name = "${local.dlq_alerter_name}-sns-publish"
+  role = aws_iam_role.dlq_alerter.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["sns:Publish"]
+        Resource = [aws_sns_topic.dlq_alerts.arn]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = ["${aws_cloudwatch_log_group.dlq_alerter.arn}:*"]
+      }
+    ]
+  })
+}
+
+resource "aws_lambda_function" "dlq_alerter" {
+  function_name    = local.dlq_alerter_name
+  role             = aws_iam_role.dlq_alerter.arn
+  runtime          = "python3.12"
+  handler          = "handler.handler"
+  filename         = data.archive_file.dlq_alerter.output_path
+  source_code_hash = data.archive_file.dlq_alerter.output_base64sha256
+  timeout          = 30
+  memory_size      = 256
+
+  environment {
+    variables = { DLQ_ALERT_TOPIC_ARN = aws_sns_topic.dlq_alerts.arn }
+  }
+
+  depends_on = [aws_iam_role_policy.dlq_alerter]
+  tags       = { Name = local.dlq_alerter_name }
 }

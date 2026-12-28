@@ -1,0 +1,81 @@
+name: Deploy AWS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY || 'healthbridge' }}
+      EKS_CLUSTER_NAME: ${{ vars.EKS_CLUSTER_NAME || 'healthbridge' }}
+      EKS_NAMESPACE: ${{ vars.EKS_NAMESPACE || 'default' }}
+      EKS_DEPLOYMENT: ${{ vars.EKS_DEPLOYMENT || 'healthbridge' }}
+      EKS_CONTAINER: ${{ vars.EKS_CONTAINER || 'healthbridge' }}
+      AUDIT_ARCHIVER_FUNCTION: ${{ vars.AUDIT_ARCHIVER_FUNCTION || 'healthbridge-audit-archiver' }}
+      DLQ_ALERTER_FUNCTION: ${{ vars.DLQ_ALERTER_FUNCTION || 'healthbridge-dlq-alerter' }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Require deployment configuration
+        env:
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN || secrets.AWS_ROLE_ARN }}
+        run: |
+          test -n "$AWS_ROLE_ARN" || {
+            echo "Set repository variable or secret AWS_ROLE_ARN to the GitHub OIDC role ARN."
+            exit 1
+          }
+
+      - name: Configure AWS credentials with GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN || secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push application image
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          IMAGE="$REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Package and update Lambda functions
+        run: |
+          zip -j /tmp/audit-archiver.zip lambdas/audit-archiver/handler.py
+          zip -j /tmp/dlq-alerter.zip lambdas/dlq-alerter/handler.py
+          aws lambda update-function-code \
+            --function-name "$AUDIT_ARCHIVER_FUNCTION" \
+            --zip-file fileb:///tmp/audit-archiver.zip
+          aws lambda update-function-code \
+            --function-name "$DLQ_ALERTER_FUNCTION" \
+            --zip-file fileb:///tmp/dlq-alerter.zip
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+
+      - name: Configure kubectl
+        run: aws eks update-kubeconfig --name "$EKS_CLUSTER_NAME" --region "$AWS_REGION"
+
+      - name: Roll out application image to EKS
+        run: |
+          kubectl set image \
+            "deployment/$EKS_DEPLOYMENT" \
+            "$EKS_CONTAINER=$IMAGE" \
+            --namespace "$EKS_NAMESPACE"
+          kubectl rollout status \
+            "deployment/$EKS_DEPLOYMENT" \
+            --namespace "$EKS_NAMESPACE" \
+            --timeout=5m

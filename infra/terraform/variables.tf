@@ -43,3 +43,38 @@ variable "trusted_role_arn" {
   description = "Deployment identity allowed to assume the application IAM role."
   type        = string
 }
+
+variable "eks_cluster_name" {
+  description = "EKS control-plane name; empty uses project_name."
+  type        = string
+  default     = ""
+}
+
+variable "eks_kubernetes_version" {
+  description = "Kubernetes version for the EKS control plane."
+  type        = string
+  default     = "1.34"
+}
+
+variable "eks_public_access_cidrs" {
+  description = "Required CIDR allowlist for the EKS public API endpoint. Use trusted deployment networks only."
+  type        = list(string)
+}
+
+variable "ecr_repository_name" {
+  description = "ECR repository name; empty uses project_name."
+  type        = string
+  default     = ""
+}
+
+variable "audit_archiver_function_name" {
+  description = "Audit archiver Lambda function name; empty uses the project-prefixed default."
+  type        = string
+  default     = ""
+}
+
+variable "dlq_alerter_function_name" {
+  description = "DLQ alerter Lambda function name; empty uses the project-prefixed default."
+  type        = string
+  default     = ""
+}

@@ -1,5 +1,6 @@
 HELP.md
 target/
+infra/terraform/.terraform/
 .mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
 !**/src/test/**/target/
