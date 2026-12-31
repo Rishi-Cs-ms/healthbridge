@@ -12,10 +12,11 @@ spec:
       labels:
         app: healthbridge
     spec:
+      serviceAccountName: healthbridge
       containers:
         - name: healthbridge
-          image: ghcr.io/example/healthbridge:latest
-          imagePullPolicy: IfNotPresent
+          image: 046497227338.dkr.ecr.us-east-1.amazonaws.com/healthbridge:msk-topics-20261229-0113
+          imagePullPolicy: Always
           ports:
             - name: http
               containerPort: 8080
@@ -34,19 +35,19 @@ spec:
                   key: spring-profiles-active
             - name: SPRING_DATASOURCE_URL
               valueFrom:
-                secretKeyRef:
-                  name: healthbridge-secrets
+                configMapKeyRef:
+                  name: healthbridge-config
                   key: spring-datasource-url
             - name: SPRING_DATASOURCE_USERNAME
               valueFrom:
-                secretKeyRef:
-                  name: healthbridge-secrets
+                configMapKeyRef:
+                  name: healthbridge-config
                   key: spring-datasource-username
             - name: SPRING_DATASOURCE_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: healthbridge-secrets
-                  key: spring-datasource-password
+                  key: SPRING_DATASOURCE_PASSWORD
             - name: SPRING_KAFKA_BOOTSTRAP_SERVERS
               valueFrom:
                 configMapKeyRef:
@@ -56,12 +57,12 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: healthbridge-secrets
-                  key: ingestion-api-key
+                  key: HEALTHBRIDGE_SECURITY_INGESTION_API_KEY
             - name: HEALTHBRIDGE_SECURITY_OPERATOR_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: healthbridge-secrets
-                  key: operator-password
+                  key: HEALTHBRIDGE_SECURITY_OPERATOR_PASSWORD
           livenessProbe:
             httpGet:
               path: /actuator/health

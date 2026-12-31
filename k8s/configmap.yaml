@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: healthbridge-config
+data:
+  spring-profiles-active: aws
+  spring-datasource-url: jdbc:postgresql://healthbridge-postgres.coh8ycw6ipye.us-east-1.rds.amazonaws.com:5432/healthbridge
+  spring-datasource-username: Rishi
+  kafka-bootstrap-servers: b-2.healthbridgekafka.g60rd7.c19.kafka.us-east-1.amazonaws.com:9098,b-1.healthbridgekafka.g60rd7.c19.kafka.us-east-1.amazonaws.com:9098

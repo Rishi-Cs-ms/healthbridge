@@ -3,6 +3,7 @@ package com.healthbridge.healthbridge.processing;
 import ca.uhn.hl7v2.HL7Exception;
 import com.healthbridge.healthbridge.replay.DlqService;
 import com.healthbridge.healthbridge.shared.HealthBridgeMetrics;
+import com.healthbridge.healthbridge.shared.KafkaTopics;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -17,8 +18,8 @@ import org.springframework.stereotype.Component;
 @Component
 public class Hl7RawEventConsumer {
 
-    public static final String RAW_TOPIC = "hl7.raw.v2";
-    public static final String NORMALIZED_TOPIC = "hl7.normalized.fhir";
+    public static final String RAW_TOPIC = KafkaTopics.RAW;
+    public static final String NORMALIZED_TOPIC = KafkaTopics.NORMALIZED;
     public static final String CORRELATION_ID_HEADER = "correlationId";
     private static final String UNMAPPABLE_ERROR_CODE = "HL7_UNMAPPABLE";
     private static final String UNMAPPABLE_REASON = "HL7 message could not be parsed or mapped";

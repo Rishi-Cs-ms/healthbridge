@@ -1,12 +1,13 @@
 package com.healthbridge.healthbridge.ingestion;
 
+import com.healthbridge.healthbridge.shared.KafkaTopics;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Component;
 
 @Component
 public class Hl7KafkaProducer {
 
-    public static final String RAW_TOPIC = "hl7.raw.v2";
+    public static final String RAW_TOPIC = KafkaTopics.RAW;
 
     private final KafkaTemplate<String, String> kafkaTemplate;
 

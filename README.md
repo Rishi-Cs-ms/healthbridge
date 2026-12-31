@@ -7,35 +7,82 @@ The project is an integration-platform reference and learning project, not a com
 ## Architecture
 
 ```mermaid
-flowchart LR
-    Sender["EHR / HL7 sender"] -->|"POST /api/v1/hl7"| App
+flowchart TB
+    Title["<b>HealthBridge — Real-Time HL7 v2 Ingestion, Deduplication &amp; FHIR Normalization on AWS (EKS + MSK)</b><br/>Synchronous HL7 intake; one active Kafka consumer; Lambda handlers are manually invoked in v1"]:::title
 
-    subgraph App["HealthBridge · Spring Boot modular monolith"]
-        Ingest["Ingestion API<br/>API key, correlation ID,<br/>HL7 parse and ACK"]
-        Ledger["Ledger / deduplication"]
-        Producer["Raw event producer"]
-        Consumer["Raw event consumer"]
-        Mapper["HL7 → normalized clinical event"]
-        Quarantine["DLQ quarantine and replay"]
-        Ingest --> Ledger
-        Ledger --> Producer
-        Consumer --> Mapper
-        Consumer --> Quarantine
+    subgraph Runtime["Runtime path and v1 demo boundary"]
+        direction LR
+
+        subgraph Callers["SENDERS AND OPERATORS"]
+            direction TB
+            Sender["EHR / HL7 Sender"]
+            Operator["Operator"]
+        end
+
+        subgraph EKS["HealthBridge - Spring Boot Modular Monolith (EKS)"]
+            direction TB
+            Ingest["SYNC INGESTION<br/>X-API-Key + X-Correlation-Id<br/>HL7 parse and ACK"]
+            Dedup["Ledger deduplication<br/>unique sending_facility +<br/>message_control_id<br/>duplicate → 200 OK"]
+            Producer["Kafka producer<br/>key = messageControlId"]
+            Consumer["ACTIVE — ONLY LIVE CONSUMER IN v1<br/>Raw event consumer<br/>group: healthbridge-processing"]
+            Mapper["Map supported HL7<br/>to normalized FHIR-oriented event"]
+            Quarantine["Unmappable message<br/>quarantine + publish DLQ event"]
+            OperatorApi["RBAC-PROTECTED OPERATOR APIs<br/>GET /api/v1/messages/{id} — lineage<br/>GET /api/v1/dlq — list<br/>POST /api/v1/dlq/{id}/replay — one-time replay<br/>duplicate replay → 409"]
+
+            Ingest --> Dedup --> Producer
+            Consumer --> Mapper
+            Consumer --> Quarantine
+        end
+
+        subgraph MSK["Amazon MSK (Apache Kafka — IAM SASL)"]
+            direction TB
+            Raw[["hl7.raw.v2"]]
+            Normalized[["hl7.normalized.fhir"]]
+            DlqTopic[["hl7.dlq.v2"]]
+        end
+
+        subgraph AWS["PERSISTENCE AND DOWNSTREAM — v1 DEMO BOUNDARY"]
+            direction TB
+            PG[("PostgreSQL (RDS)<br/>hl7_message_ledger<br/>hl7_dlq_quarantine<br/>No separate raw-PHI document store;<br/>DLQ retains payload for replay")]
+            Archive["audit-archiver Lambda<br/><b>Manual invoke in v1 demo</b><br/>MSK event-source mapping<br/>not wired in Terraform"]
+            S3[("KMS-encrypted S3 audit bucket<br/>YYYY/MM/DD/&lt;id&gt;.json")]
+            Alert["dlq-alerter Lambda<br/><b>Manual invoke in v1 demo</b><br/>MSK event-source mapping<br/>not wired in Terraform"]
+            SNS[("SNS alert topic<br/>PHI-free metadata")]
+        end
     end
 
-    Ledger <--> PG[("PostgreSQL<br/>message ledger + DLQ")]
-    Producer --> Raw[["hl7.raw.v2"]]
-    Raw --> Consumer
-    Mapper --> Normalized[["hl7.normalized.fhir"]]
-    Quarantine --> PG
-    Quarantine --> DlqTopic[["hl7.dlq.v2"]]
-    Operator["Operator"] -->|"lineage, DLQ, replay"| App
+    Legend["LEGEND<br/>Solid arrows = active runtime path<br/>Dashed arrows = planned v2 MSK triggers (no Lambda auto-consumer yet)<br/>PHI-safe structured JSON logs + Micrometer/Prometheus metrics; no FHIR serving DB/API in v1"]:::legend
 
-    Normalized -. "Lambda handler exists;<br/>trigger not wired by Terraform" .-> Archive["Audit archiver"]
-    Archive -.-> S3[("Encrypted S3 audit bucket")]
-    DlqTopic -. "Lambda handler exists;<br/>trigger not wired by Terraform" .-> Alert["DLQ alerter"]
-    Alert -.-> SNS["SNS alert topic"]
+    Sender -->|"POST /api/v1/hl7"| Ingest
+    Ingest -->|"202 Accepted + AA ACK<br/>or 400 + AE/AR rejection"| Sender
+    Operator --> OperatorApi
+    Dedup <-->|"read / insert ledger row"| PG
+    Producer -->|"messageControlId key"| Raw
+    Raw -->|"only automatic v1 consumer"| Consumer
+    Mapper --> Normalized
+    Quarantine --> PG
+    Quarantine --> DlqTopic
+    OperatorApi <-->|"lineage and DLQ list"| PG
+    OperatorApi -->|"replay to raw topic"| Raw
+    Normalized -. "planned v2 MSK trigger" .-> Archive
+    DlqTopic -. "planned v2 MSK trigger" .-> Alert
+    Archive -->|"manual handler writes audit JSON"| S3
+    Alert -->|"manual handler publishes alert"| SNS
+    Title ~~~ Runtime
+    Runtime ~~~ Legend
+
+    classDef title fill:#102a43,color:#ffffff,stroke:#102a43,stroke-width:2px,font-size:19px,font-weight:bold;
+    classDef legend fill:#f1f5f9,color:#111827,stroke:#475569,stroke-width:1px;
+    classDef manual fill:#fff7ed,color:#7c2d12,stroke:#c2410c,stroke-width:2px;
+    classDef active fill:#ecfdf5,color:#064e3b,stroke:#059669,stroke-width:2px;
+    class Archive,Alert manual;
+    class Consumer active;
+    style EKS fill:#eff6ff,stroke:#1d4ed8,stroke-width:2px;
+    style MSK fill:#f8fafc,stroke:#1d4ed8,stroke-width:2px,stroke-dasharray:6 4;
+    style AWS fill:#f8fafc,stroke:#64748b,stroke-width:1px;
 ```
+
+**Reading the diagram:** `Hl7RawEventConsumer` is the only automatic Kafka consumer in v1. The Lambda handlers are manually invoked in the demo; Terraform does not wire MSK event-source mappings. PostgreSQL is not a separate raw-document store, but DLQ records retain raw payloads for replay.
 
 ### Message lifecycle
 
