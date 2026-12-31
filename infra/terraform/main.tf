@@ -55,6 +55,68 @@ resource "aws_subnet" "private" {
   }
 }
 
+resource "aws_subnet" "public" {
+  vpc_id                  = aws_vpc.healthbridge.id
+  cidr_block              = cidrsubnet(var.vpc_cidr, 8, 2)
+  availability_zone       = local.azs[0]
+  map_public_ip_on_launch = true
+
+  tags = {
+    Name                                              = "${local.name}-public-1"
+    "kubernetes.io/cluster/${local.eks_cluster_name}" = "shared"
+    "kubernetes.io/role/elb"                          = "1"
+  }
+}
+
+resource "aws_internet_gateway" "healthbridge" {
+  vpc_id = aws_vpc.healthbridge.id
+  tags   = { Name = "${local.name}-igw" }
+}
+
+resource "aws_route_table" "public" {
+  vpc_id = aws_vpc.healthbridge.id
+  tags   = { Name = "${local.name}-public" }
+}
+
+resource "aws_route" "public_internet" {
+  route_table_id         = aws_route_table.public.id
+  destination_cidr_block = "0.0.0.0/0"
+  gateway_id             = aws_internet_gateway.healthbridge.id
+}
+
+resource "aws_route_table_association" "public" {
+  subnet_id      = aws_subnet.public.id
+  route_table_id = aws_route_table.public.id
+}
+
+resource "aws_eip" "nat" {
+  domain     = "vpc"
+  depends_on = [aws_internet_gateway.healthbridge]
+  tags       = { Name = "${local.name}-nat" }
+}
+
+resource "aws_nat_gateway" "healthbridge" {
+  allocation_id = aws_eip.nat.id
+  subnet_id     = aws_subnet.public.id
+  depends_on    = [aws_route.public_internet]
+  tags          = { Name = "${local.name}-nat" }
+}
+
+resource "aws_route_table" "private" {
+  vpc_id = aws_vpc.healthbridge.id
+  route {
+    cidr_block     = "0.0.0.0/0"
+    nat_gateway_id = aws_nat_gateway.healthbridge.id
+  }
+  tags = { Name = "${local.name}-private" }
+}
+
+resource "aws_route_table_association" "private" {
+  count          = length(aws_subnet.private)
+  subnet_id      = aws_subnet.private[count.index].id
+  route_table_id = aws_route_table.private.id
+}
+
 # Restrict service ports to this VPC; apply tighter workload security groups in deployment.
 resource "aws_security_group" "data_services" {
   name        = "${local.name}-data-services"
@@ -145,7 +207,7 @@ resource "aws_db_instance" "healthbridge" {
 # Minimal two-broker MSK skeleton; size and availability are deployment decisions.
 resource "aws_msk_cluster" "healthbridge" {
   cluster_name           = "${local.name}-kafka"
-  kafka_version          = "3.6.0"
+  kafka_version          = "3.8.x"
   number_of_broker_nodes = 2
 
   broker_node_group_info {
@@ -206,16 +268,23 @@ resource "aws_s3_bucket_public_access_block" "audit" {
   restrict_public_buckets = true
 }
 
-# Placeholder workload role: trust only an explicitly supplied deployment identity.
+# Application role is assumable by the deployer and the HealthBridge pod identity.
 resource "aws_iam_role" "application" {
   name = "${local.name}-application"
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect    = "Allow"
-      Action    = "sts:AssumeRole"
-      Principal = { AWS = var.trusted_role_arn }
-    }]
+    Statement = [
+      {
+        Effect    = "Allow"
+        Action    = "sts:AssumeRole"
+        Principal = { AWS = var.trusted_role_arn }
+      },
+      {
+        Effect    = "Allow"
+        Action    = ["sts:AssumeRole", "sts:TagSession"]
+        Principal = { Service = "pods.eks.amazonaws.com" }
+      }
+    ]
   })
 }
 
@@ -227,13 +296,24 @@ resource "aws_iam_role_policy" "application" {
     Version = "2012-10-17"
     Statement = [
       {
-        Effect   = "Allow"
-        Action   = ["kafka:DescribeCluster", "kafka:DescribeClusterV2", "kafka-cluster:Connect"]
+        Effect = "Allow"
+        Action = [
+          "kafka:DescribeCluster",
+          "kafka:DescribeClusterV2",
+          "kafka-cluster:Connect",
+          "kafka-cluster:DescribeCluster",
+          "kafka-cluster:WriteDataIdempotently",
+        ]
         Resource = [aws_msk_cluster.healthbridge.arn]
       },
       {
         Effect = "Allow"
-        Action = ["kafka-cluster:DescribeTopic", "kafka-cluster:ReadData", "kafka-cluster:WriteData"]
+        Action = [
+          "kafka-cluster:DescribeTopic",
+          "kafka-cluster:ReadData",
+          "kafka-cluster:WriteData",
+          "kafka-cluster:CreateTopic",
+        ]
         Resource = [
           for topic in ["hl7.raw.v2", "hl7.normalized.fhir", "hl7.dlq.v2"] :
           "arn:${data.aws_partition.current.partition}:kafka:${var.aws_region}:${data.aws_caller_identity.current.account_id}:topic/${aws_msk_cluster.healthbridge.cluster_name}/*/${topic}"
@@ -337,6 +417,82 @@ resource "aws_eks_cluster" "healthbridge" {
 
   depends_on = [aws_iam_role_policy_attachment.eks_cluster]
   tags       = { Name = "${local.name}-eks" }
+}
+
+resource "aws_iam_role" "eks_node_group" {
+  name = "${local.name}-eks-node-group"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { Service = "ec2.amazonaws.com" }
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "eks_node_worker" {
+  role       = aws_iam_role.eks_node_group.name
+  policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/AmazonEKSWorkerNodePolicy"
+}
+
+resource "aws_iam_role_policy_attachment" "eks_node_cni" {
+  role       = aws_iam_role.eks_node_group.name
+  policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/AmazonEKS_CNI_Policy"
+}
+
+resource "aws_iam_role_policy_attachment" "eks_node_ecr" {
+  role       = aws_iam_role.eks_node_group.name
+  policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/AmazonEC2ContainerRegistryPullOnly"
+}
+
+resource "aws_eks_node_group" "healthbridge" {
+  cluster_name    = aws_eks_cluster.healthbridge.name
+  node_group_name = "${local.name}-workers"
+  node_role_arn   = aws_iam_role.eks_node_group.arn
+  subnet_ids      = aws_subnet.private[*].id
+  version         = var.eks_kubernetes_version
+  instance_types  = ["t3.small"]
+  capacity_type   = "ON_DEMAND"
+  disk_size       = 20
+
+  scaling_config {
+    min_size     = 1
+    desired_size = 2
+    max_size     = 2
+  }
+
+  update_config {
+    max_unavailable = 1
+  }
+
+  depends_on = [
+    aws_iam_role_policy_attachment.eks_node_worker,
+    aws_iam_role_policy_attachment.eks_node_cni,
+    aws_iam_role_policy_attachment.eks_node_ecr,
+    aws_route_table_association.private,
+  ]
+
+  tags = { Name = "${local.name}-workers" }
+}
+
+resource "aws_eks_addon" "pod_identity_agent" {
+  cluster_name = aws_eks_cluster.healthbridge.name
+  addon_name   = "eks-pod-identity-agent"
+
+  depends_on = [aws_eks_node_group.healthbridge]
+}
+
+resource "aws_eks_pod_identity_association" "application" {
+  cluster_name    = aws_eks_cluster.healthbridge.name
+  namespace       = "default"
+  service_account = "healthbridge"
+  role_arn        = aws_iam_role.application.arn
+
+  depends_on = [
+    aws_eks_addon.pod_identity_agent,
+    aws_iam_role_policy.application,
+  ]
 }
 
 # Lambda deployment packages contain only the PHI-aware handler source.

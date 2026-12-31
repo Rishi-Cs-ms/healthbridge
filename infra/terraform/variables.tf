@@ -29,9 +29,14 @@ variable "db_username" {
 }
 
 variable "db_password" {
-  description = "PostgreSQL administrator password; supply through a secret manager."
+  description = "PostgreSQL administrator password; printable ASCII only, excluding space, /, @, and double quote."
   type        = string
   sensitive   = true
+
+  validation {
+    condition     = can(regex("^[!-~]+$", var.db_password)) && !can(regex("[/@\"]", var.db_password))
+    error_message = "db_password must use printable ASCII characters only and must not contain spaces, '/', '@', or double quotes."
+  }
 }
 
 variable "audit_bucket_name" {

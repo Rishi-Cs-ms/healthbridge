@@ -13,6 +13,11 @@ output "eks_cluster_endpoint" {
   value       = aws_eks_cluster.healthbridge.endpoint
 }
 
+output "eks_node_group_name" {
+  description = "Managed EC2 node group providing private worker capacity."
+  value       = aws_eks_node_group.healthbridge.node_group_name
+}
+
 output "postgres_address" {
   description = "Private PostgreSQL endpoint."
   value       = aws_db_instance.healthbridge.address
